@@ -204,12 +204,9 @@ class ArchiMateModel(ABC):
     def create_view_in_model(self, name: str, folder_path: str | None = None) -> View: ...
 
     @abstractmethod
-    def apply_view_operations(self, view_id: str, operations: list[dict]) -> dict: ...
-
-    @abstractmethod
     def flush(self) -> None: ...
 
-    # --- Format-specific helpers for view parsing ---
+    # --- Format-specific helpers: read ---
 
     @abstractmethod
     def _get_children_tag(self) -> str: ...
@@ -243,6 +240,37 @@ class ArchiMateModel(ABC):
 
     @abstractmethod
     def _get_diagram_ref_target(self, el: etree._Element) -> str | None: ...
+
+    # --- Format-specific helpers: write ---
+
+    @abstractmethod
+    def _create_child_element(self, parent: etree._Element, element_id: str,
+                              x: int, y: int, w: int, h: int,
+                              label: str | None = None) -> etree._Element:
+        """Create a DiagramObject child element on view XML."""
+        ...
+
+    @abstractmethod
+    def _create_child_connection(self, parent: etree._Element, rel: Relationship,
+                                 source_diag_id: str, target_diag_id: str) -> etree._Element:
+        """Create a sourceConnection child element on view XML."""
+        ...
+
+    @abstractmethod
+    def _create_child_note(self, parent: etree._Element, content: str) -> etree._Element:
+        """Create a Note child element on view XML."""
+        ...
+
+    @abstractmethod
+    def _create_child_group(self, parent: etree._Element, name: str) -> etree._Element:
+        """Create a Group child element on view XML."""
+        ...
+
+    @abstractmethod
+    def _create_note_link(self, note_xml: etree._Element, note_id: str,
+                          target_diag_id: str) -> None:
+        """Create a visual link from a Note to a diagram object."""
+        ...
 
     # --- Visual helpers ---
 
@@ -287,6 +315,223 @@ class ArchiMateModel(ABC):
                     "endY": int(child.get("endY", "0")),
                 })
         return bps
+
+    # --- Write: view operations (format-agnostic) ---
+
+    def apply_view_operations(self, view_id: str, operations: list[dict]) -> dict:
+        view_xml = self._get_view_xml(view_id)
+
+        applied = 0
+        errors: list[str] = []
+
+        diag_to_elem: dict[str, str] = {}
+        elem_to_diag: dict[str, str] = {}
+        self._build_diag_mapping(view_xml, diag_to_elem, elem_to_diag)
+
+        for op_data in operations:
+            try:
+                op = op_data.get("op", "")
+                op_type = op_data.get("type", "")
+
+                if op == "add":
+                    if op_type == "element":
+                        self._op_add_element(view_xml, op_data, elem_to_diag, diag_to_elem)
+                    elif op_type == "connection":
+                        self._op_add_connection(view_xml, op_data, elem_to_diag, diag_to_elem)
+                    elif op_type == "note":
+                        self._op_add_note(view_xml, op_data, elem_to_diag)
+                    elif op_type == "group":
+                        self._op_add_group(view_xml, op_data)
+                    else:
+                        errors.append(f"Unknown add type: {op_type}")
+                        continue
+                elif op == "remove":
+                    if op_type == "element":
+                        self._op_remove_element(view_xml, op_data, elem_to_diag, diag_to_elem)
+                    elif op_type == "connection":
+                        self._op_remove_connection(view_xml, op_data, elem_to_diag)
+                    elif op_type == "note":
+                        self._op_remove_by_id(view_xml, op_data.get("noteId", ""))
+                    elif op_type == "group":
+                        self._op_remove_by_id(view_xml, op_data.get("groupId", ""))
+                    else:
+                        errors.append(f"Unknown remove type: {op_type}")
+                        continue
+                else:
+                    errors.append(f"Unknown op: {op}")
+                    continue
+
+                applied += 1
+            except Exception as e:
+                errors.append(str(e))
+
+        return {"operationsApplied": applied, "errors": errors}
+
+    def _build_diag_mapping(self, xml_el: etree._Element, diag_to_elem: dict[str, str],
+                            elem_to_diag: dict[str, str]) -> None:
+        children_tag = self._get_children_tag()
+        for child in xml_el:
+            if etree.QName(child.tag).localname not in (children_tag, "child", "children"):
+                continue
+            if self._is_diagram_object(child):
+                diag_id = child.get("id", "")
+                elem_ref = self._get_element_ref(child)
+                if diag_id and elem_ref:
+                    diag_to_elem[diag_id] = elem_ref
+                    elem_to_diag[elem_ref] = diag_id
+                self._build_diag_mapping(child, diag_to_elem, elem_to_diag)
+
+    def _find_child_by_id(self, parent: etree._Element, target_id: str) -> etree._Element | None:
+        children_tag = self._get_children_tag()
+        for child in parent:
+            if etree.QName(child.tag).localname in (children_tag, "child", "children"):
+                if child.get("id") == target_id:
+                    return child
+                found = self._find_child_by_id(child, target_id)
+                if found is not None:
+                    return found
+        return None
+
+    def _remove_by_id(self, parent: etree._Element, target_id: str) -> bool:
+        children_tag = self._get_children_tag()
+        for child in list(parent):
+            if etree.QName(child.tag).localname in (children_tag, "child", "children"):
+                if child.get("id") == target_id:
+                    parent.remove(child)
+                    return True
+                if self._remove_by_id(child, target_id):
+                    return True
+        return False
+
+    def _op_add_element(self, view_xml: etree._Element, op: dict,
+                        elem_to_diag: dict[str, str], diag_to_elem: dict[str, str]) -> None:
+        elem_id = op.get("elementId", "")
+        if not elem_id or elem_id not in self.elements:
+            raise ValueError(f"Element not found: {elem_id}")
+
+        parent_id = op.get("parentId")
+        parent_xml = view_xml
+        if parent_id:
+            parent_diag_id = elem_to_diag.get(parent_id)
+            if parent_diag_id:
+                found = self._find_child_by_id(view_xml, parent_diag_id)
+                if found is not None:
+                    parent_xml = found
+
+        diag_id = generate_id()
+        child_el = self._create_child_element(
+            parent_xml, elem_id,
+            x=op.get("x", 10), y=op.get("y", 10),
+            w=op.get("width", 120), h=op.get("height", 55),
+            label=op.get("label"),
+        )
+        child_el.set("id", diag_id)
+
+        diag_to_elem[diag_id] = elem_id
+        elem_to_diag[elem_id] = diag_id
+
+    def _op_add_connection(self, view_xml: etree._Element, op: dict,
+                           elem_to_diag: dict[str, str], diag_to_elem: dict[str, str]) -> None:
+        source_id = op.get("sourceId", "")
+        target_id = op.get("targetId", "")
+        rel_type = op.get("relationType", "")
+        rel_name = op.get("name")
+
+        if source_id not in self.elements:
+            raise ValueError(f"Source element not found: {source_id}")
+        if target_id not in self.elements:
+            raise ValueError(f"Target element not found: {target_id}")
+        if rel_type not in VALID_RELATIONSHIP_TYPES:
+            raise ValueError(f"Invalid relationship type: {rel_type}")
+
+        # Find or create relationship in model
+        existing_rel = None
+        for rel in self.rels_by_source.get(source_id, []):
+            if rel.target_id == target_id and rel.type == rel_type:
+                existing_rel = rel
+                break
+        if not existing_rel:
+            existing_rel = self.add_model_relationship(rel_type, source_id, target_id, rel_name)
+
+        source_diag = elem_to_diag.get(source_id)
+        target_diag = elem_to_diag.get(target_id)
+        if not source_diag or not target_diag:
+            raise ValueError("Source or target element not on view")
+
+        source_xml = self._find_child_by_id(view_xml, source_diag)
+        if source_xml is None:
+            raise ValueError("Source diagram object not found on view")
+
+        conn_el = self._create_child_connection(source_xml, existing_rel, source_diag, target_diag)
+        conn_id = conn_el.get("id", "")
+
+        # Add targetConnections reference
+        target_xml = self._find_child_by_id(view_xml, target_diag)
+        if target_xml is not None:
+            existing_tc = target_xml.get("targetConnections", "")
+            if existing_tc:
+                target_xml.set("targetConnections", f"{existing_tc} {conn_id}")
+            else:
+                target_xml.set("targetConnections", conn_id)
+
+    def _op_add_note(self, view_xml: etree._Element, op: dict,
+                     elem_to_diag: dict[str, str]) -> None:
+        content = op.get("content", "")
+        note_el = self._create_child_note(view_xml, content)
+        note_id = note_el.get("id", "")
+
+        for linked_id in op.get("linkedToIds", []):
+            diag_id = elem_to_diag.get(linked_id)
+            if diag_id:
+                self._create_note_link(note_el, note_id, diag_id)
+
+    def _op_add_group(self, view_xml: etree._Element, op: dict) -> None:
+        self._create_child_group(view_xml, op.get("name", ""))
+
+    def _op_remove_element(self, view_xml: etree._Element, op: dict,
+                           elem_to_diag: dict[str, str], diag_to_elem: dict[str, str]) -> None:
+        elem_id = op.get("elementId", "")
+        diag_id = elem_to_diag.get(elem_id)
+        if not diag_id:
+            raise ValueError(f"Element {elem_id} not on view")
+        xml_el = self._find_child_by_id(view_xml, diag_id)
+        if xml_el is not None:
+            parent = xml_el.getparent()
+            if parent is not None:
+                parent.remove(xml_el)
+        elem_to_diag.pop(elem_id, None)
+        diag_to_elem.pop(diag_id, None)
+
+    def _op_remove_connection(self, view_xml: etree._Element, op: dict,
+                              elem_to_diag: dict[str, str]) -> None:
+        source_id = op.get("sourceId", "")
+        target_id = op.get("targetId", "")
+        rel_type = op.get("relationType", "")
+
+        source_diag = elem_to_diag.get(source_id)
+        target_diag = elem_to_diag.get(target_id)
+        if not source_diag:
+            raise ValueError(f"Source {source_id} not on view")
+
+        source_xml = self._find_child_by_id(view_xml, source_diag)
+        if source_xml is None:
+            return
+
+        source_conn_tag = self._get_source_conn_tag()
+        for conn in list(source_xml):
+            if etree.QName(conn.tag).localname not in (source_conn_tag, "sourceConnection", "sourceConnections"):
+                continue
+            rel_ref = self._get_rel_ref(conn)
+            rel = self.relationships.get(rel_ref) if rel_ref else None
+            if rel and rel.type == rel_type and conn.get("target") == target_diag:
+                source_xml.remove(conn)
+                break
+
+    def _op_remove_by_id(self, view_xml: etree._Element, target_id: str) -> None:
+        if not target_id:
+            raise ValueError("ID required for remove operation")
+        if not self._remove_by_id(view_xml, target_id):
+            raise ValueError(f"Object {target_id} not found on view")
 
     # --- Read methods ---
 
