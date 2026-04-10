@@ -1,0 +1,13 @@
+[project]
+name = "archimate-mcp"
+version = "0.1.0"
+description = "MCP server for ArchiMate models (Archi tool)"
+requires-python = ">=3.11"
+dependencies = ["fastmcp", "lxml"]
+
+[project.scripts]
+archimate-mcp = "archimate_mcp.server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
