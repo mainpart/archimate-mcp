@@ -6,3 +6,4 @@ dist/
 build/
 uv.lock
 .DS_Store
+.serena/

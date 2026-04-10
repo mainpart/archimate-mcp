@@ -423,23 +423,262 @@ class GraficoModel(ArchiMateModel):
         return view
 
     def apply_view_operations(self, view_id: str, operations: list[dict]) -> dict:
-        # For GRAFICO, write operations are more complex
-        # For now, delegate to the view XML and flush
         view_xml = self._get_view_xml(view_id)
 
         applied = 0
         errors: list[str] = []
 
+        diag_to_elem: dict[str, str] = {}
+        elem_to_diag: dict[str, str] = {}
+        self._build_diag_mapping(view_xml, diag_to_elem, elem_to_diag)
+
         for op_data in operations:
             try:
                 op = op_data.get("op", "")
                 op_type = op_data.get("type", "")
-                # TODO: implement GRAFICO-specific view operations
-                errors.append(f"GRAFICO write operations not yet implemented: {op} {op_type}")
+
+                if op == "add":
+                    if op_type == "element":
+                        self._op_add_element(view_xml, op_data, elem_to_diag, diag_to_elem)
+                    elif op_type == "connection":
+                        self._op_add_connection(view_xml, op_data, elem_to_diag, diag_to_elem)
+                    elif op_type == "note":
+                        self._op_add_note(view_xml, op_data, elem_to_diag)
+                    elif op_type == "group":
+                        self._op_add_group(view_xml, op_data)
+                    else:
+                        errors.append(f"Unknown add type: {op_type}")
+                        continue
+                elif op == "remove":
+                    if op_type == "element":
+                        self._op_remove_element(view_xml, op_data, elem_to_diag, diag_to_elem)
+                    elif op_type == "connection":
+                        self._op_remove_connection(view_xml, op_data, elem_to_diag)
+                    elif op_type == "note":
+                        self._op_remove_by_id(view_xml, op_data.get("noteId", ""))
+                    elif op_type == "group":
+                        self._op_remove_by_id(view_xml, op_data.get("groupId", ""))
+                    else:
+                        errors.append(f"Unknown remove type: {op_type}")
+                        continue
+                else:
+                    errors.append(f"Unknown op: {op}")
+                    continue
+
+                applied += 1
             except Exception as e:
                 errors.append(str(e))
 
         return {"operationsApplied": applied, "errors": errors}
+
+    # --- View operation helpers (GRAFICO-specific XML) ---
+
+    def _build_diag_mapping(self, xml_el: etree._Element, diag_to_elem: dict[str, str],
+                            elem_to_diag: dict[str, str]) -> None:
+        for child in xml_el:
+            if etree.QName(child.tag).localname != "children":
+                continue
+            if self._is_diagram_object(child):
+                diag_id = child.get("id", "")
+                elem_ref = self._get_element_ref(child)
+                if diag_id and elem_ref:
+                    diag_to_elem[diag_id] = elem_ref
+                    elem_to_diag[elem_ref] = diag_id
+                self._build_diag_mapping(child, diag_to_elem, elem_to_diag)
+
+    def _op_add_element(self, view_xml: etree._Element, op: dict,
+                        elem_to_diag: dict[str, str], diag_to_elem: dict[str, str]) -> None:
+        elem_id = op.get("elementId", "")
+        if not elem_id or elem_id not in self.elements:
+            raise ValueError(f"Element not found: {elem_id}")
+
+        elem = self.elements[elem_id]
+        parent_id = op.get("parentId")
+        parent_xml = view_xml
+        if parent_id:
+            parent_diag_id = elem_to_diag.get(parent_id)
+            if parent_diag_id:
+                found = self._find_child_by_id(view_xml, parent_diag_id)
+                if found is not None:
+                    parent_xml = found
+
+        diag_id = generate_id()
+        child_el = etree.SubElement(parent_xml, "children")
+        child_el.set(XSI_TYPE, "archimate:DiagramModelArchimateObject")
+        child_el.set("id", diag_id)
+
+        bounds = etree.SubElement(child_el, "bounds")
+        bounds.set("x", str(op.get("x", 10)))
+        bounds.set("y", str(op.get("y", 10)))
+        bounds.set("width", str(op.get("width", 120)))
+        bounds.set("height", str(op.get("height", 55)))
+
+        label = op.get("label")
+        if label:
+            feat = etree.SubElement(child_el, "features")
+            feat.set("name", "labelExpression")
+            feat.set("value", label)
+
+        # GRAFICO: element reference as child element with href
+        arch_el = etree.SubElement(child_el, "archimateElement")
+        arch_el.set(XSI_TYPE, f"archimate:{elem.type}")
+        arch_el.set("href", f"{elem.type}_{elem_id}.xml#{elem_id}")
+
+        diag_to_elem[diag_id] = elem_id
+        elem_to_diag[elem_id] = diag_id
+
+    def _op_add_connection(self, view_xml: etree._Element, op: dict,
+                           elem_to_diag: dict[str, str], diag_to_elem: dict[str, str]) -> None:
+        source_id = op.get("sourceId", "")
+        target_id = op.get("targetId", "")
+        rel_type = op.get("relationType", "")
+        rel_name = op.get("name")
+
+        if source_id not in self.elements:
+            raise ValueError(f"Source element not found: {source_id}")
+        if target_id not in self.elements:
+            raise ValueError(f"Target element not found: {target_id}")
+        if rel_type not in VALID_RELATIONSHIP_TYPES:
+            raise ValueError(f"Invalid relationship type: {rel_type}")
+
+        # Find or create relationship
+        existing_rel = None
+        for rel in self.rels_by_source.get(source_id, []):
+            if rel.target_id == target_id and rel.type == rel_type:
+                existing_rel = rel
+                break
+        if not existing_rel:
+            existing_rel = self.add_model_relationship(rel_type, source_id, target_id, rel_name)
+
+        source_diag = elem_to_diag.get(source_id)
+        target_diag = elem_to_diag.get(target_id)
+        if not source_diag or not target_diag:
+            raise ValueError("Source or target element not on view")
+
+        source_xml = self._find_child_by_id(view_xml, source_diag)
+        if source_xml is None:
+            raise ValueError("Source diagram object not found on view")
+
+        conn_id = generate_id()
+        conn_el = etree.SubElement(source_xml, "sourceConnections")
+        conn_el.set(XSI_TYPE, "archimate:DiagramModelArchimateConnection")
+        conn_el.set("id", conn_id)
+        conn_el.set("source", source_diag)
+        conn_el.set("target", target_diag)
+
+        # GRAFICO: relationship reference as child element with href
+        rel_ref = etree.SubElement(conn_el, "archimateRelationship")
+        rel_ref.set(XSI_TYPE, f"archimate:{existing_rel.type}")
+        rel_ref.set("href", f"{existing_rel.type}_{existing_rel.id}.xml#{existing_rel.id}")
+
+        # Add targetConnections attribute
+        target_xml = self._find_child_by_id(view_xml, target_diag)
+        if target_xml is not None:
+            existing_tc = target_xml.get("targetConnections", "")
+            if existing_tc:
+                target_xml.set("targetConnections", f"{existing_tc} {conn_id}")
+            else:
+                target_xml.set("targetConnections", conn_id)
+
+    def _op_add_note(self, view_xml: etree._Element, op: dict,
+                     elem_to_diag: dict[str, str]) -> None:
+        content = op.get("content", "")
+        note_id = generate_id()
+
+        note_el = etree.SubElement(view_xml, "children")
+        note_el.set(XSI_TYPE, "archimate:DiagramModelNote")
+        note_el.set("id", note_id)
+        note_el.set("content", content)
+        note_el.set("textPosition", "1")
+
+        bounds = etree.SubElement(note_el, "bounds")
+        bounds.set("x", "10")
+        bounds.set("y", "10")
+        bounds.set("width", "200")
+        bounds.set("height", "80")
+
+        linked_ids = op.get("linkedToIds", [])
+        for linked_id in linked_ids:
+            diag_id = elem_to_diag.get(linked_id)
+            if diag_id:
+                conn_el = etree.SubElement(note_el, "sourceConnections")
+                conn_el.set("id", generate_id())
+                conn_el.set("source", note_id)
+                conn_el.set("target", diag_id)
+
+    def _op_add_group(self, view_xml: etree._Element, op: dict) -> None:
+        name = op.get("name", "")
+        group_id = generate_id()
+
+        group_el = etree.SubElement(view_xml, "children")
+        group_el.set(XSI_TYPE, "archimate:DiagramModelGroup")
+        group_el.set("id", group_id)
+        group_el.set("name", name)
+        group_el.set("textAlignment", "1")
+
+        bounds = etree.SubElement(group_el, "bounds")
+        bounds.set("x", "10")
+        bounds.set("y", "10")
+        bounds.set("width", "400")
+        bounds.set("height", "300")
+
+    def _op_remove_element(self, view_xml: etree._Element, op: dict,
+                           elem_to_diag: dict[str, str], diag_to_elem: dict[str, str]) -> None:
+        elem_id = op.get("elementId", "")
+        diag_id = elem_to_diag.get(elem_id)
+        if not diag_id:
+            raise ValueError(f"Element {elem_id} not on view")
+        xml_el = self._find_child_by_id(view_xml, diag_id)
+        if xml_el is not None:
+            parent = xml_el.getparent()
+            if parent is not None:
+                parent.remove(xml_el)
+        elem_to_diag.pop(elem_id, None)
+        diag_to_elem.pop(diag_id, None)
+
+    def _op_remove_connection(self, view_xml: etree._Element, op: dict,
+                              elem_to_diag: dict[str, str]) -> None:
+        source_id = op.get("sourceId", "")
+        target_id = op.get("targetId", "")
+        rel_type = op.get("relationType", "")
+
+        source_diag = elem_to_diag.get(source_id)
+        target_diag = elem_to_diag.get(target_id)
+        if not source_diag:
+            raise ValueError(f"Source {source_id} not on view")
+
+        source_xml = self._find_child_by_id(view_xml, source_diag)
+        if source_xml is None:
+            return
+
+        for conn in list(source_xml):
+            if etree.QName(conn.tag).localname != "sourceConnections":
+                continue
+            rel_ref = self._get_rel_ref(conn)
+            rel = self.relationships.get(rel_ref) if rel_ref else None
+            if rel and rel.type == rel_type and conn.get("target") == target_diag:
+                source_xml.remove(conn)
+                break
+
+    def _op_remove_by_id(self, parent: etree._Element, target_id: str) -> bool:
+        if not target_id:
+            raise ValueError("ID required for remove operation")
+        for child in list(parent):
+            if etree.QName(child.tag).localname == "children" and child.get("id") == target_id:
+                parent.remove(child)
+                return True
+            if self._op_remove_by_id(child, target_id):
+                return True
+        raise ValueError(f"Object {target_id} not found on view")
+
+    def _find_child_by_id(self, parent: etree._Element, target_id: str) -> etree._Element | None:
+        for child in parent:
+            if etree.QName(child.tag).localname == "children" and child.get("id") == target_id:
+                return child
+            found = self._find_child_by_id(child, target_id)
+            if found is not None:
+                return found
+        return None
 
     def flush(self) -> None:
         # Write cached view XMLs back to files
