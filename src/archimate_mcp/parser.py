@@ -318,6 +318,21 @@ class ArchiMateModel(ABC):
 
     # --- Write: view operations (format-agnostic) ---
 
+    def _collect_connection_rel_ids(self, xml_el: etree._Element) -> set[str]:
+        """Collect all relationship IDs referenced by connections on the view."""
+        result: set[str] = set()
+        conn_tag = self._get_source_conn_tag()
+        children_tag = self._get_children_tag()
+        for child in xml_el:
+            tag = etree.QName(child.tag).localname
+            if tag in (conn_tag, "sourceConnection", "sourceConnections"):
+                rel_ref = self._get_rel_ref(child)
+                if rel_ref:
+                    result.add(rel_ref)
+            if tag in (children_tag, "child", "children"):
+                result.update(self._collect_connection_rel_ids(child))
+        return result
+
     def apply_view_operations(self, view_id: str, operations: list[dict]) -> dict:
         view_xml = self._get_view_xml(view_id)
 
@@ -327,6 +342,8 @@ class ArchiMateModel(ABC):
         diag_to_elem: dict[str, str] = {}
         elem_to_diag: dict[str, str] = {}
         self._build_diag_mapping(view_xml, diag_to_elem, elem_to_diag)
+
+        existing_elem_ids = set(elem_to_diag.keys())
 
         for op_data in operations:
             try:
@@ -365,7 +382,36 @@ class ArchiMateModel(ABC):
             except Exception as e:
                 errors.append(str(e))
 
-        return {"operationsApplied": applied, "errors": errors}
+        # Auto-add connections for newly added elements
+        auto_added = 0
+        newly_added = set(elem_to_diag.keys()) - existing_elem_ids
+        if newly_added:
+            seen_rels: set[str] = set()
+            for elem_id in newly_added:
+                for rel in self.rels_by_source.get(elem_id, []):
+                    if rel.target_id in elem_to_diag and rel.id not in seen_rels:
+                        seen_rels.add(rel.id)
+                for rel in self.rels_by_target.get(elem_id, []):
+                    if rel.source_id in elem_to_diag and rel.id not in seen_rels:
+                        seen_rels.add(rel.id)
+
+            existing_conn_rels = self._collect_connection_rel_ids(view_xml)
+            for rel_id in seen_rels:
+                if rel_id in existing_conn_rels:
+                    continue
+                rel = self.relationships[rel_id]
+                try:
+                    self._op_add_connection(view_xml, {
+                        "sourceId": rel.source_id,
+                        "targetId": rel.target_id,
+                        "relationType": rel.type,
+                        "name": rel.name,
+                    }, elem_to_diag, diag_to_elem)
+                    auto_added += 1
+                except Exception as e:
+                    errors.append(f"auto-connect: {e}")
+
+        return {"operationsApplied": applied, "autoConnectionsAdded": auto_added, "errors": errors}
 
     def _build_diag_mapping(self, xml_el: etree._Element, diag_to_elem: dict[str, str],
                             elem_to_diag: dict[str, str]) -> None:
