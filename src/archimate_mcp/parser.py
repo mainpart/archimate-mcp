@@ -214,6 +214,12 @@ class ArchiMateModel(ABC):
     @abstractmethod
     def _get_source_conn_tag(self) -> str: ...
 
+    def _is_child_tag(self, el: etree._Element) -> bool:
+        return etree.QName(el.tag).localname in (self._get_children_tag(), "child", "children")
+
+    def _is_conn_tag(self, el: etree._Element) -> bool:
+        return etree.QName(el.tag).localname in (self._get_source_conn_tag(), "sourceConnection", "sourceConnections")
+
     @abstractmethod
     def _get_element_ref(self, el: etree._Element) -> str | None: ...
 
@@ -321,15 +327,12 @@ class ArchiMateModel(ABC):
     def _collect_connection_rel_ids(self, xml_el: etree._Element) -> set[str]:
         """Collect all relationship IDs referenced by connections on the view."""
         result: set[str] = set()
-        conn_tag = self._get_source_conn_tag()
-        children_tag = self._get_children_tag()
         for child in xml_el:
-            tag = etree.QName(child.tag).localname
-            if tag in (conn_tag, "sourceConnection", "sourceConnections"):
+            if self._is_conn_tag(child):
                 rel_ref = self._get_rel_ref(child)
                 if rel_ref:
                     result.add(rel_ref)
-            if tag in (children_tag, "child", "children"):
+            if self._is_child_tag(child):
                 result.update(self._collect_connection_rel_ids(child))
         return result
 
@@ -382,17 +385,16 @@ class ArchiMateModel(ABC):
             except Exception as e:
                 errors.append(str(e))
 
-        # Auto-add connections for newly added elements
         auto_added = 0
         newly_added = set(elem_to_diag.keys()) - existing_elem_ids
         if newly_added:
             seen_rels: set[str] = set()
             for elem_id in newly_added:
                 for rel in self.rels_by_source.get(elem_id, []):
-                    if rel.target_id in elem_to_diag and rel.id not in seen_rels:
+                    if rel.target_id in elem_to_diag:
                         seen_rels.add(rel.id)
                 for rel in self.rels_by_target.get(elem_id, []):
-                    if rel.source_id in elem_to_diag and rel.id not in seen_rels:
+                    if rel.source_id in elem_to_diag:
                         seen_rels.add(rel.id)
 
             existing_conn_rels = self._collect_connection_rel_ids(view_xml)
@@ -411,13 +413,13 @@ class ArchiMateModel(ABC):
                 except Exception as e:
                     errors.append(f"auto-connect: {e}")
 
+        self._element_to_views = None
         return {"operationsApplied": applied, "autoConnectionsAdded": auto_added, "errors": errors}
 
     def _build_diag_mapping(self, xml_el: etree._Element, diag_to_elem: dict[str, str],
                             elem_to_diag: dict[str, str]) -> None:
-        children_tag = self._get_children_tag()
         for child in xml_el:
-            if etree.QName(child.tag).localname not in (children_tag, "child", "children"):
+            if not self._is_child_tag(child):
                 continue
             if self._is_diagram_object(child):
                 diag_id = child.get("id", "")
@@ -428,9 +430,8 @@ class ArchiMateModel(ABC):
                 self._build_diag_mapping(child, diag_to_elem, elem_to_diag)
 
     def _find_child_by_id(self, parent: etree._Element, target_id: str) -> etree._Element | None:
-        children_tag = self._get_children_tag()
         for child in parent:
-            if etree.QName(child.tag).localname in (children_tag, "child", "children"):
+            if self._is_child_tag(child):
                 if child.get("id") == target_id:
                     return child
                 found = self._find_child_by_id(child, target_id)
@@ -439,9 +440,8 @@ class ArchiMateModel(ABC):
         return None
 
     def _remove_by_id(self, parent: etree._Element, target_id: str) -> bool:
-        children_tag = self._get_children_tag()
         for child in list(parent):
-            if etree.QName(child.tag).localname in (children_tag, "child", "children"):
+            if self._is_child_tag(child):
                 if child.get("id") == target_id:
                     parent.remove(child)
                     return True
@@ -563,9 +563,8 @@ class ArchiMateModel(ABC):
         if source_xml is None:
             return
 
-        source_conn_tag = self._get_source_conn_tag()
         for conn in list(source_xml):
-            if etree.QName(conn.tag).localname not in (source_conn_tag, "sourceConnection", "sourceConnections"):
+            if not self._is_conn_tag(conn):
                 continue
             rel_ref = self._get_rel_ref(conn)
             rel = self.relationships.get(rel_ref) if rel_ref else None
@@ -598,25 +597,19 @@ class ArchiMateModel(ABC):
 
         view_xml = self._get_view_xml(view_id)
 
-        # Maps: diagram_id -> element_id, diagram_id -> diagram_xml_element
         diag_to_elem: dict[str, str] = {}
         diag_to_xml: dict[str, etree._Element] = {}
-        # All connections collected from all nesting levels
         all_connections: list[etree._Element] = []
-        # Note connections (from Notes, no archimateRelationship)
-        note_connections: list[tuple[str, etree._Element]] = []  # (note_id, conn_xml)
+        note_connections: list[tuple[str, etree._Element]] = []
 
         result_elements: list[dict] = []
         result_notes: list[dict] = []
         result_groups: list[dict] = []
         result_references: list[dict] = []
 
-        children_tag = self._get_children_tag()
-        source_conn_tag = self._get_source_conn_tag()
-
         def walk(parent_xml: etree._Element, parent_element_id: str | None, parent_group_id: str | None) -> None:
             for child_xml in parent_xml:
-                if etree.QName(child_xml.tag).localname not in (children_tag, "child", "children"):
+                if not self._is_child_tag(child_xml):
                     continue
 
                 child_id = child_xml.get("id", "")
@@ -653,9 +646,8 @@ class ArchiMateModel(ABC):
 
                         result_elements.append(entry)
 
-                        # Collect connections from this diagram object
                         for sc in child_xml:
-                            if etree.QName(sc.tag).localname in (source_conn_tag, "sourceConnection", "sourceConnections"):
+                            if self._is_conn_tag(sc):
                                 all_connections.append(sc)
 
                         # Recurse into nested children
@@ -676,10 +668,8 @@ class ArchiMateModel(ABC):
 
                     diag_to_xml[child_id] = child_xml
 
-                    # Collect note connections
                     for sc in child_xml:
-                        tag_local = etree.QName(sc.tag).localname
-                        if tag_local in (source_conn_tag, "sourceConnection", "sourceConnections"):
+                        if self._is_conn_tag(sc):
                             note_connections.append((child_id, sc))
 
                 elif self._is_group(child_xml):
@@ -758,39 +748,35 @@ class ArchiMateModel(ABC):
             if eid in elem_relations:
                 entry["relations"] = dict(elem_relations[eid])
 
-        # Resolve note connections
+        notes_by_id = {n["id"]: n for n in result_notes}
+        elements_by_eid = {e["elementId"]: e for e in result_elements}
+
         for note_id, conn_xml in note_connections:
             target_diag_id = conn_xml.get("target", "")
-            # Target can be a DiagramObject (-> element) or a Connection (-> relationship)
             target_elem_id = diag_to_elem.get(target_diag_id)
             if target_elem_id:
                 elem = self.elements.get(target_elem_id)
-                for note_entry in result_notes:
-                    if note_entry["id"] == note_id:
-                        note_entry["relations"].append({
-                            "id": target_elem_id,
-                            "type": elem.type if elem else None,
-                            "name": elem.name if elem else None,
-                        })
-                        break
-                # Add note reference to element's relations
-                if target_elem_id in elem_relations or any(e["elementId"] == target_elem_id for e in result_elements):
-                    for entry in result_elements:
-                        if entry["elementId"] == target_elem_id:
-                            entry["relations"].setdefault("note", []).append({"id": note_id})
-                            break
+                note_entry = notes_by_id.get(note_id)
+                if note_entry:
+                    note_entry["relations"].append({
+                        "id": target_elem_id,
+                        "type": elem.type if elem else None,
+                        "name": elem.name if elem else None,
+                    })
+                elem_entry = elements_by_eid.get(target_elem_id)
+                if elem_entry:
+                    elem_entry["relations"].setdefault("note", []).append({"id": note_id})
             else:
                 # Target might be a connection
                 target_rel = diag_id_to_rel.get(target_diag_id)
                 if target_rel:
-                    for note_entry in result_notes:
-                        if note_entry["id"] == note_id:
-                            note_entry["relations"].append({
-                                "id": target_rel.id,
-                                "type": target_rel.type,
-                                "name": target_rel.name,
-                            })
-                            break
+                    note_entry = notes_by_id.get(note_id)
+                    if note_entry:
+                        note_entry["relations"].append({
+                            "id": target_rel.id,
+                            "type": target_rel.type,
+                            "name": target_rel.name,
+                        })
 
         return {
             "id": view.id,
@@ -806,28 +792,29 @@ class ArchiMateModel(ABC):
         if self._element_to_views is not None:
             return
         self._element_to_views = defaultdict(list)
+        seen: set[tuple[str, str]] = set()
         for view in self.views.values():
             try:
                 view_xml = self._get_view_xml(view.id)
             except Exception:
                 continue
-            self._collect_element_ids_from_view(view_xml, view)
+            self._collect_element_ids_from_view(view_xml, view, seen)
 
-    def _collect_element_ids_from_view(self, xml_el: etree._Element, view: View) -> None:
-        children_tag = self._get_children_tag()
+    def _collect_element_ids_from_view(self, xml_el: etree._Element, view: View,
+                                       seen: set[tuple[str, str]]) -> None:
         for child in xml_el:
-            tag_local = etree.QName(child.tag).localname
-            if tag_local not in (children_tag, "child", "children"):
+            if not self._is_child_tag(child):
                 continue
             if self._is_diagram_object(child):
                 elem_ref = self._get_element_ref(child)
                 if elem_ref and self._element_to_views is not None:
-                    # Avoid duplicates
-                    if not any(v.id == view.id for v in self._element_to_views[elem_ref]):
+                    key = (elem_ref, view.id)
+                    if key not in seen:
+                        seen.add(key)
                         self._element_to_views[elem_ref].append(view)
-                self._collect_element_ids_from_view(child, view)
+                self._collect_element_ids_from_view(child, view, seen)
             elif self._is_group(child):
-                self._collect_element_ids_from_view(child, view)
+                self._collect_element_ids_from_view(child, view, seen)
 
     def get_element_detail(self, element_id: str | None = None, name: str | None = None) -> dict:
         if element_id:
@@ -836,7 +823,7 @@ class ArchiMateModel(ABC):
                 return {"error": f"Element {element_id} not found"}
             elements = [elem]
         elif name:
-            elements = [e for e in self.elements.values() if e.name == name]
+            elements = [e for e in self.elements_by_name.get(name.lower(), []) if e.name == name]
             if not elements:
                 return {"error": f"No element with name '{name}'"}
         else:
@@ -901,10 +888,9 @@ class ArchiMateModel(ABC):
         query_lower = query.lower()
         results: list[dict] = []
         total = 0
-        for elem in self.elements.values():
+        candidates = self.elements_by_type.get(element_type, []) if element_type else self.elements.values()
+        for elem in candidates:
             if query_lower not in elem.name.lower():
-                continue
-            if element_type and elem.type != element_type:
                 continue
             if layer and elem.layer != layer:
                 continue

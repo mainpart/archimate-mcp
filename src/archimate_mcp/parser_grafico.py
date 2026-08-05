@@ -30,11 +30,6 @@ class GraficoModel(ArchiMateModel):
         self._parse()
 
     def _parse(self) -> None:
-        # Parse profiles from root folder.xml (not exposed but parsed)
-        root_folder = self._model_dir / "folder.xml"
-        if root_folder.exists():
-            etree.parse(str(root_folder))
-
         for dir_name in ("strategy", "business", "application", "technology",
                          "motivation", "implementation_migration", "other"):
             dir_path = self._model_dir / dir_name
@@ -148,6 +143,7 @@ class GraficoModel(ArchiMateModel):
                     self.views[view_id] = View(id=view_id, name=root.get("name", ""),
                                                 folder_path="/".join(path_parts))
                     self._view_files[view_id] = str(item)
+                    self._view_xml_cache[view_id] = root
 
     # --- View XML access ---
 

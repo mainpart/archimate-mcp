@@ -30,11 +30,6 @@ class SingleFileModel(ArchiMateModel):
         self._tree = etree.parse(self._file_path)
         self._root = self._tree.getroot()
 
-        # Parse profiles (not used in output but parsed for completeness)
-        for tag in ("profile", "{http://www.archimatetool.com/archimate}profile"):
-            for profile in self._root.iter(tag):
-                pass  # profiles parsed but not exposed
-
         for folder in self._root.findall("folder"):
             self._parse_folder(folder, [])
 
@@ -59,9 +54,7 @@ class SingleFileModel(ArchiMateModel):
                 target = child.get("target")
 
                 if source and target and short_type in VALID_RELATIONSHIP_TYPES:
-                    doc_el = child.find("documentation")
-                    doc = doc_el.text if doc_el is not None and doc_el.text else None
-                    props = {p.get("key", ""): p.get("value", "") for p in child.findall("property") if p.get("key")}
+                    doc, props = self._extract_doc_and_props(child)
                     self._index_relationship(Relationship(
                         id=elem_id, type=short_type, name=elem_name or None,
                         source_id=source, target_id=target, documentation=doc, properties=props,
@@ -71,14 +64,19 @@ class SingleFileModel(ArchiMateModel):
                     self.views[view.id] = view
                     self._view_xml_elements[view.id] = child
                 elif short_type in ELEMENT_LAYER:
-                    doc_el = child.find("documentation")
-                    doc = doc_el.text if doc_el is not None and doc_el.text else None
-                    props = {p.get("key", ""): p.get("value", "") for p in child.findall("property") if p.get("key")}
+                    doc, props = self._extract_doc_and_props(child)
                     self._index_element(Element(
                         id=elem_id, name=elem_name, type=short_type,
                         layer=ELEMENT_LAYER[short_type], documentation=doc,
                         properties=props, folder_path="/".join(current_path),
                     ))
+
+    @staticmethod
+    def _extract_doc_and_props(el: etree._Element) -> tuple[str | None, dict[str, str]]:
+        doc_el = el.find("documentation")
+        doc = doc_el.text if doc_el is not None and doc_el.text else None
+        props = {p.get("key", ""): p.get("value", "") for p in el.findall("property") if p.get("key")}
+        return doc, props
 
     # --- View XML access ---
 
