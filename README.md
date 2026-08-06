@@ -1,257 +1,182 @@
-# archimate-mcp
+<p align="center">
+  <img src="docs/hero.png" alt="archimate-mcp — an MCP server for ArchiMate models" width="900">
+</p>
 
-MCP server for [ArchiMate](https://www.archimatetool.com/) models. Provides read and write access to elements, relationships, and views.
+<h1 align="center">archimate-mcp</h1>
+
+<p align="center">
+  <img src="https://img.shields.io/badge/MCP-server-5A32FB" alt="MCP server">
+  <img src="https://img.shields.io/badge/python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+">
+  <img src="https://img.shields.io/badge/built%20with-FastMCP-00A6A6" alt="Built with FastMCP">
+  <img src="https://img.shields.io/badge/ArchiMate-61%20element%20types-F5A623" alt="ArchiMate">
+  <img src="https://img.shields.io/badge/formats-.archimate%20%7C%20GRAFICO-4C8EDA" alt="Formats">
+  <img src="https://img.shields.io/badge/design-STRAP-2EA043" alt="STRAP">
+  <img src="https://img.shields.io/badge/lint-ruff-261230?logo=ruff&logoColor=white" alt="Ruff">
+</p>
+
+An MCP server over an [Archi](https://www.archimatetool.com/) model. It offers
+primitives — find, read, walk the graph, write elements, relationships and
+diagrams back to the file — and stops there: what a `Serving` relationship means,
+what counts as an integration, where a domain begins are questions for the caller.
+
+## Why
+
+Model files are large and an agent's context is not. One diagram out of a
+4111-element model, serialised the obvious way, came to 156 KB — around 39k
+tokens for a single call, before anyone asked a question about it. Everything
+here is arranged around bringing that number down:
+
+- **Adjacency, grouped by element type.** Each relationship is written once, at
+  its source, instead of appearing on both ends. The same diagram: 16.7 KB, a
+  9.4× reduction.
+- **Names, not identifiers.** Elements are addressed and returned by name;
+  36-character ids appear only when asked for.
+- **Nothing but the name by default.** Documentation, properties, folders and
+  geometry are opt-in per call — geometry alone is about a third of a diagram's
+  bytes, and most questions asked of a view are about what it holds rather than
+  where the boxes sit.
+- **Pages cut by response size, not by a row count.** The server fills its
+  budget and says where to continue. There is no limit to guess and none to pass.
+- **Empty values are never printed.** No `label: null`, no `properties: {}`.
+
+## What you can ask
+
+The questions this was built for are the ones a model answers badly on its own —
+where the connection you care about is two hops away from the box you are looking
+at, drawn on a diagram you have not opened.
+
+> Look at the `landscape_orders` view. Take the components on it, find what each
+> one is connected to, and tell me which other diagrams they appear on.
+
+> Connections are often not on the component itself. `storefront` contains
+> `platform-sdk`, which contains `audit-sdk` — and it is `audit-sdk` that serves
+> `order-service /v1/orders`. That still means storefront and order-service are
+> connected. Walk the nesting.
+
+> `order-service` serves the interface `payment-service /v1/payments | rest api`,
+> and `payment-service` realizes it. Which components talk to payment-service
+> that way, and over what protocol?
+
+> Find everything the payments team owns that is still marked deprecated.
+
+> Draw a new view with the order components on it, group them by team, and put
+> the interfaces down the right-hand side.
+
+Nesting, interfaces and multi-hop routing are the reason the read primitives take
+a `depth` and a `direction` rather than returning one box at a time.
 
 ## Supported formats
 
-- **Single-file** (`.archimate`) — monolithic XML, produced by Archi export
-- **GRAFICO** (coArchi split) — directory with per-element XML files, used by coArchi git plugin
+| format | layout | written by |
+|---|---|---|
+| **single-file** (`.archimate`) | one XML document | Archi |
+| **GRAFICO** | one file per element and view | coArchi 2, the git plugin for Archi |
 
-The server auto-detects the format based on directory contents.
+The format is detected from the directory contents. Both round-trip
+byte-for-byte: a write touches the lines it has to touch and leaves the rest of
+the file alone, so a shared git repository does not fill up with escaping noise.
 
-## Installation
+## Install
+
+Nothing to clone. [uv](https://docs.astral.sh/uv/) runs it straight from GitHub:
 
 ```bash
-uv sync
+uvx --from git+https://github.com/mainpart/archimate-mcp archimate-mcp
 ```
 
-## Configuration
-
-| Variable | Description |
-|---|---|
-| `ARCHIMATE_MODEL_PATH` | Path to **directory** containing the model (required) |
-| `MCP_TRANSPORT` | `stdio` (default), `sse`, or `streamable-http` |
-| `MCP_HOST` | Host for non-stdio transports (default `0.0.0.0`) |
-| `MCP_PORT` | Port for non-stdio transports (default `8000`) |
-| `ARCHIMATE_LOG_LEVEL` | Logging level (default `WARNING`) |
-
-## Claude Code integration
-
-Add to `~/.claude/settings.json`:
+Add it to any MCP client:
 
 ```json
 {
   "mcpServers": {
     "archimate": {
-      "command": "uv",
-      "args": ["--directory", "/path/to/archimate-mcp", "run", "archimate-mcp"],
-      "env": {
-        "ARCHIMATE_MODEL_PATH": "/path/to/archi-repo"
-      }
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/mainpart/archimate-mcp", "archimate-mcp"],
+      "env": { "ARCHIMATE_MODEL_PATH": "/path/to/your/archi/model" }
     }
   }
 }
 ```
+
+Claude Code, in one line:
+
+```bash
+claude mcp add archimate \
+  --env ARCHIMATE_MODEL_PATH=/path/to/your/archi/model \
+  -- uvx --from git+https://github.com/mainpart/archimate-mcp archimate-mcp
+```
+
+To work on the server itself, clone it and run `uv sync`, then swap the command
+for `uv run --directory /path/to/archimate-mcp archimate-mcp`.
+
+## Configuration
+
+| Variable | Description |
+|---|---|
+| `ARCHIMATE_MODEL_PATH` | Path to the **directory** holding the model (required). Single-file: the directory containing `model.archimate`. GRAFICO: the directory containing the `model/` folder — the root of the coArchi working copy, not `model/` itself. |
+| `MCP_TRANSPORT` | `stdio` (default), `sse`, or `streamable-http` |
+| `MCP_HOST` | Host for non-stdio transports (default `0.0.0.0`) |
+| `MCP_PORT` | Port for non-stdio transports (default `8000`) |
+| `ARCHIMATE_LOG_LEVEL` | Logging level (default `WARNING`) |
+
+## Design
+
+The tool surface follows **STRAP** — Single Tool, Resource, Action Parameter:
+one tool per resource, the verb passed as an `action`, and the parameter
+combinations each verb accepts documented in the tool description the client
+already receives. The pattern collapses a domain's operations into a tool named
+after the thing they act on, instead of a tool per operation.
+
+- [STRAP: reducing MCP tools from 96 to 10](https://almatuck.com/articles/reduced-mcp-tools-96-to-10-strap-pattern)
+- [The consolidated action pattern](https://glama.ai/mcp/servers/jmagar/docker-mcp/blob/e5f3a20bfdb8cce4a2b0c8627624262e18b0b300/docs/consolidated-action-pattern.md)
+
+Responses and errors follow Anthropic's guidance in [Writing tools for
+agents](https://www.anthropic.com/engineering/writing-tools-for-agents):
+human-readable identifiers in place of technical ones, pagination and field
+selection with defaults that are safe to leave alone, and errors that say what to
+change rather than only what went wrong.
 
 ## Tools
 
-### `list_views`
-
-List all views/diagrams in the model.
-
-**Args:**
-- `folder` (optional) — substring filter on folder path
-
-**Response:**
-```json
-{
-  "views": [
-    {"id": "id-abc123...", "name": "my-landscape-view", "folderPath": "Views/landscapes"}
-  ],
-  "count": 42
-}
-```
-
-### `get_view`
-
-Get full content of a view with resolved names, types, properties, and relations.
-
-**Args:**
-- `view_id` — view ID from `list_views`
-- `include_visual` (default `false`) — include layout coordinates, colors, and bendpoints
-
-**Response:**
-```json
-{
-  "id": "id-abc123...",
-  "name": "my-landscape-view",
-  "folderPath": "Views/landscapes",
-  "elements": [
-    {
-      "elementId": "id-7917f9...",
-      "name": "my-service",
-      "type": "ApplicationComponent",
-      "label": null,
-      "parentId": null,
-      "documentation": "Main application service",
-      "properties": {"status": "develop", "team": "dc"},
-      "relations": {
-        "ServingRelationship": [
-          {"id": "id-672c45...", "name": "HTTPS", "direction": "outgoing",
-           "targetName": "auth-service /oauth/token | rest api"}
-        ],
-        "note": [{"id": "id-c36909..."}]
-      }
-    }
-  ],
-  "notes": [
-    {
-      "id": "id-b4db94...",
-      "content": "Text...",
-      "relations": [
-        {"id": "id-4de219...", "type": "ApplicationComponent", "name": "api-gateway"}
-      ]
-    }
-  ],
-  "groups": [{"id": "id-bbb...", "name": "Legend", "parentId": null}],
-  "references": [{"id": "id-ddd...", "targetViewId": "id-eee...", "targetViewName": "Other View"}]
-}
-```
-
-With `include_visual=true`, elements get a `visual` object:
-
-```json
-{
-  "elementId": "id-xxx...",
-  "visual": {"x": 1840, "y": 510, "width": 160, "height": 490,
-             "fillColor": "#BBDEFB", "lineColor": "#0000FF"}
-}
-```
-
-Connections get bendpoints:
-
-```json
-{
-  "id": "id-xxx...", "name": "HTTPS",
-  "visual": {
-    "bendpoints": [{"startX": -1170, "startY": 0, "endX": -130, "endY": 320}]
-  }
-}
-```
-
-### `get_element`
-
-Get element details with all model relations and list of views.
-
-**Args:**
-- `element_id` — element ID (preferred)
-- `name` — exact element name
-
-**Response:**
-```json
-{
-  "elementId": "id-7917f9...",
-  "name": "my-service",
-  "type": "ApplicationComponent",
-  "layer": "application",
-  "documentation": "Main application service",
-  "folderPath": "Application/services",
-  "properties": {"status": "develop"},
-  "relations": {
-    "outgoing": {
-      "RealizationRelationship": [
-        {"id": "id-54ffc6...", "name": null, "documentation": null,
-         "targetId": "id-c7f6cd...", "targetName": "...", "targetType": "ApplicationInterface"}
-      ]
-    },
-    "incoming": {
-      "ServingRelationship": [
-        {"id": "id-xxx...", "name": "HTTPS",
-         "sourceId": "id-e8a0ee...", "sourceName": "frontend-widget", "sourceType": "ApplicationComponent"}
-      ]
-    }
-  },
-  "views": [{"id": "id-760f...", "name": "my-landscape-view"}]
-}
-```
-
-### `search_elements`
-
-Search elements by name substring.
-
-**Args:**
-- `query` — search string (case-insensitive)
-- `element_type` (optional) — filter by type (e.g. `ApplicationComponent`)
-- `layer` (optional) — filter by layer (`strategy`, `business`, `application`, `technology`, `motivation`, `implementation`, `other`)
-- `limit` (default 50)
-
-**Response:**
-```json
-{
-  "results": [
-    {"elementId": "id-7917f9...", "name": "my-service", "type": "ApplicationComponent", "layer": "application"}
-  ],
-  "count": 1,
-  "totalMatches": 1
-}
-```
-
-### `add_element`
-
-Create a new element in the model.
-
-**Args:**
-- `name` — element name
-- `type` — ArchiMate type (see types below)
-- `documentation` (optional)
-- `properties` (optional) — key-value dict
-
-**Response:**
-```json
-{"elementId": "id-generated...", "name": "my-service", "type": "ApplicationComponent", "layer": "application"}
-```
-
-### `edit_view`
-
-Create or edit a view using patch operations.
-
-**Args:**
-- `operations` — list of `{op, type, ...}` dicts (see below)
-- `view_id` (optional) — omit to create new view
-- `name` — required for new views
-- `folder_path` (optional)
-
-**Operations:**
-
-| op | type | Parameters |
+| tool | action | what it does |
 |---|---|---|
-| `add` | `element` | `elementId`, `parentId?`, `label?`, `x?`, `y?`, `width?`, `height?` |
-| `add` | `connection` | `sourceId`, `targetId`, `relationType`, `name?` |
-| `add` | `note` | `content`, `linkedToIds?` |
-| `add` | `group` | `name`, `elementIds?` |
-| `remove` | `element` | `elementId` |
-| `remove` | `connection` | `sourceId`, `targetId`, `relationType` |
-| `remove` | `note` | `noteId` |
-| `remove` | `group` | `groupId` |
+| `elements` | `search` | find elements by name, documentation, properties or folder |
+| | `get` | one element and its neighbourhood, to any depth |
+| | `path` | how two elements are connected |
+| | `create` | new elements |
+| | `update` | rename, re-document, set properties |
+| | `delete` | remove — refused while anything still points at it |
+| | `connect` | new relationships |
+| | `disconnect` | remove one relationship |
+| `views` | `list` | the diagrams, with their sizes |
+| | `get` | one diagram's contents and layout |
+| | `create` | a new empty diagram |
+| | `edit` | add, move, style and remove what is drawn |
+| | `delete` | remove a diagram |
 
-**Response:**
-```json
-{"viewId": "id-xxx...", "name": "my-view", "operationsApplied": 3, "errors": []}
+61 ArchiMate element types and 11 relationship types, all listed in the tool
+description so the model never has to guess a spelling — `Serving` and
+`ServingRelationship` are both accepted.
+
+Writes take a batch of `ops` and apply it as one unit: if any operation fails,
+nothing is written and every operation is reported individually. `dry_run: true`
+validates without touching the file.
+
+## Development
+
+```bash
+uv sync
+uv run pytest
+uv run ruff check src tests
 ```
 
-## Element types
+The suite runs against a synthetic model in `tests/models`, kept in both formats
+and small enough to read — 31 elements carrying the shapes the server exists to
+handle: namesakes at both ambiguity tiers, unnamed elements, a relationship id
+used twice, bendpoints whose two derivations disagree, three levels of nesting.
+`tests/fixtures/build_models.py` builds it.
 
-### Strategy
-`Capability`, `Resource`, `CourseOfAction`, `ValueStream`
-
-### Business
-`BusinessActor`, `BusinessRole`, `BusinessCollaboration`, `BusinessInterface`, `BusinessProcess`, `BusinessFunction`, `BusinessInteraction`, `BusinessEvent`, `BusinessService`, `BusinessObject`, `Contract`, `Representation`, `Product`
-
-### Application
-`ApplicationComponent`, `ApplicationCollaboration`, `ApplicationInterface`, `ApplicationProcess`, `ApplicationFunction`, `ApplicationInteraction`, `ApplicationEvent`, `ApplicationService`, `DataObject`
-
-### Technology
-`Node`, `Device`, `SystemSoftware`, `TechnologyCollaboration`, `TechnologyInterface`, `Path`, `CommunicationNetwork`, `TechnologyProcess`, `TechnologyFunction`, `TechnologyInteraction`, `TechnologyEvent`, `TechnologyService`, `Artifact`, `Equipment`, `Facility`, `DistributionNetwork`, `Material`
-
-### Motivation
-`Stakeholder`, `Driver`, `Assessment`, `Goal`, `Outcome`, `Principle`, `Requirement`, `Constraint`, `Meaning`, `Value`
-
-### Implementation & Migration
-`WorkPackage`, `Deliverable`, `ImplementationEvent`, `Plateau`, `Gap`
-
-### Other
-`Location`, `Grouping`, `Junction`
-
-## Relationship types
-
-`AccessRelationship`, `AggregationRelationship`, `AssignmentRelationship`, `AssociationRelationship`, `CompositionRelationship`, `FlowRelationship`, `RealizationRelationship`, `ServingRelationship`, `SpecializationRelationship`, `TriggeringRelationship`, `GroupingRelationship`
+To run the format-level checks against a model of your own, point
+`ARCHIMATE_TEST_SINGLE` at a directory holding `model.archimate` or
+`ARCHIMATE_TEST_GRAFICO` at one holding `model/folder.xml`. Tests that count
+things skip when you do.
