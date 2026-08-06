@@ -1,0 +1,9 @@
+<archimate:ApplicationComponent
+    xmlns:archimate="http://www.archimatetool.com/archimate"
+    name="payment-service"
+    id="id-5f4d823e019e290ea2f41cee46faa724"
+    documentation="Takes the money.">
+  <properties
+      key="team"
+      value="payments"/>
+</archimate:ApplicationComponent>

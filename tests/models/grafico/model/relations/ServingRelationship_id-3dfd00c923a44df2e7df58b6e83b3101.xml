@@ -1,0 +1,12 @@
+<archimate:ServingRelationship
+    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+    xmlns:archimate="http://www.archimatetool.com/archimate"
+    name="HTTPS"
+    id="id-3dfd00c923a44df2e7df58b6e83b3101">
+  <source
+      xsi:type="archimate:ApplicationComponent"
+      href="ApplicationComponent_id-df16c2e3668010a6529501a840a11df9.xml#id-df16c2e3668010a6529501a840a11df9"/>
+  <target
+      xsi:type="archimate:ApplicationComponent"
+      href="ApplicationComponent_id-b6053c910b2d8c27efc1f638026082e9.xml#id-b6053c910b2d8c27efc1f638026082e9"/>
+</archimate:ServingRelationship>

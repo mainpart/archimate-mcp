@@ -1,0 +1,12 @@
+<archimate:ApplicationComponent
+    xmlns:archimate="http://www.archimatetool.com/archimate"
+    name="order-service"
+    id="id-b6053c910b2d8c27efc1f638026082e9"
+    documentation="Owns the order lifecycle.">
+  <properties
+      key="team"
+      value="platform"/>
+  <properties
+      key="status"
+      value="production"/>
+</archimate:ApplicationComponent>

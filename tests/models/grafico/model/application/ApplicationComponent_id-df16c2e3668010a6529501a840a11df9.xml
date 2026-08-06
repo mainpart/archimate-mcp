@@ -1,0 +1,8 @@
+<archimate:ApplicationComponent
+    xmlns:archimate="http://www.archimatetool.com/archimate"
+    name="storefront"
+    id="id-df16c2e3668010a6529501a840a11df9">
+  <properties
+      key="team"
+      value="web"/>
+</archimate:ApplicationComponent>

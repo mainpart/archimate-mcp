@@ -1,0 +1,9 @@
+<archimate:ApplicationComponent
+    xmlns:archimate="http://www.archimatetool.com/archimate"
+    name="shipping-service"
+    id="id-3ee9de7fa446707b545b01a1a401a0a3"
+    documentation="Books the carrier.">
+  <properties
+      key="team"
+      value="logistics"/>
+</archimate:ApplicationComponent>
